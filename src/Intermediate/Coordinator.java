@@ -1,131 +1,139 @@
 package Intermediate;
 
-import java.net.*;
-import java.io.*;
-import java.util.LinkedList;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayDeque;
 import java.util.Queue;
-import java.util.concurrent.locks.ReentrantLock;
 
 public class Coordinator implements Runnable {
-    private Socket cSocket;
-    private static Queue<String[]> queueResource1 = new LinkedList<>();
-    private static Queue<String[]> queueResource2 = new LinkedList<>();
-    private static boolean resource1Available = true;
-    private static boolean resource2Available = true;
-    private static final ReentrantLock lockResource1 = new ReentrantLock();
-    private static final ReentrantLock lockResource2 = new ReentrantLock();
+    private static final int COORDINATOR_PORT = 6000;
+    private static final ResourceState RESOURCE_1 = new ResourceState(1, 1000);
+    private static final ResourceState RESOURCE_2 = new ResourceState(2, 2000);
 
-    private CoordinatorGUI gui;
+    private final Socket clientSocket;
+    private final CoordinatorGUI gui;
 
-    public Coordinator(Socket cSocket, CoordinatorGUI gui) {
-        this.cSocket = cSocket;
+    private static final class ResourceRequest {
+        private final String branchName;
+        private final int resourceType;
+        private final String itemName;
+        private final String itemCode;
+
+        private ResourceRequest(String branchName, int resourceType, String itemName, String itemCode) {
+            this.branchName = branchName;
+            this.resourceType = resourceType;
+            this.itemName = itemName;
+            this.itemCode = itemCode;
+        }
+    }
+
+    private static final class ResourceState {
+        private final int resourceType;
+        private final int port;
+        private final Queue<ResourceRequest> queue = new ArrayDeque<>();
+        private boolean busy;
+
+        private ResourceState(int resourceType, int port) {
+            this.resourceType = resourceType;
+            this.port = port;
+        }
+    }
+
+    public Coordinator(Socket clientSocket, CoordinatorGUI gui) {
+        this.clientSocket = clientSocket;
         this.gui = gui;
     }
 
     @Override
     public void run() {
-        try {
-            ObjectInputStream in = new ObjectInputStream(cSocket.getInputStream());
+        try (Socket socket = clientSocket) {
+            ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream());
+            out.flush();
+            ObjectInputStream in = new ObjectInputStream(socket.getInputStream());
+
             String branchName = (String) in.readObject();
             int resourceType = in.readInt();
             String itemName = (String) in.readObject();
             String itemCode = (String) in.readObject();
 
-            String[] requestData = {branchName, itemName, itemCode};
+            ResourceRequest request = new ResourceRequest(branchName, resourceType, itemName, itemCode);
+            ResourceState resourceState = getResourceState(resourceType);
+            String response;
 
-            log(branchName + " is modifying Resource" + resourceType +
-                    " (Item: " + itemName + " | Code: " + itemCode + ")");
-
-            if (resourceType == 1) {
-                lockResource1.lock();
-                try {
-                    queueResource1.add(requestData);
-                    processRequestsForResource1();
-                } finally {
-                    lockResource1.unlock();
-                }
-            } else if (resourceType == 2) {
-                lockResource2.lock();
-                try {
-                    queueResource2.add(requestData);
-                    processRequestsForResource2();
-                } finally {
-                    lockResource2.unlock();
-                }
+            if (resourceState == null) {
+                response = "Invalid resource type. Use 1 for T-shirts or 2 for pants.";
+                log(branchName + " submitted an invalid resource type: " + resourceType);
+            } else {
+                response = processRequest(resourceState, request);
             }
 
-            in.close();
-            cSocket.close();
+            out.writeObject(response);
+            out.flush();
         } catch (Exception e) {
-            log("Error: " + e.getMessage());
+            log("Coordinator error: " + e.getMessage());
         }
     }
 
-    private void processRequestsForResource1() {
-        lockResource1.lock();
-        try {
-            if (resource1Available && !queueResource1.isEmpty()) {
-                String[] nextRequest = queueResource1.poll();
-                grantAccess(nextRequest, 1);
-                Thread.sleep(500);
-            }
-        } catch (InterruptedException e) {
-            e.printStackTrace();
-        } finally {
-            lockResource1.unlock();
-        }
-    }
-
-    private void processRequestsForResource2() {
-        lockResource2.lock();
-        try {
-            if (resource2Available && !queueResource2.isEmpty()) {
-                String[] nextRequest = queueResource2.poll();
-                grantAccess(nextRequest, 2);
-                Thread.sleep(500);
-            }
-        } catch (InterruptedException e) {
-            e.printStackTrace();
-        } finally {
-            lockResource2.unlock();
-        }
-    }
-
-    private void grantAccess(String[] requestData, int resourceType) {
-        String branchName = requestData[0];
-        String itemName = requestData[1];
-        String itemCode = requestData[2];
-
+    private static ResourceState getResourceState(int resourceType) {
         if (resourceType == 1) {
-            resource1Available = false;
-            log("Branch " + branchName + " is modifying Resource1 (Item: " + itemName + " | Code: " + itemCode + ")");
-            log(itemName + " with code " + itemCode + " not found in Resource1.");
-        } else if (resourceType == 2) {
-            resource2Available = false;
-            log("Branch " + branchName + " is modifying Resource2 (Item: " + itemName + " | Code: " + itemCode + ")");
-            log(itemName + " with code " + itemCode + " not found in Resource2.");
+            return RESOURCE_1;
+        }
+        if (resourceType == 2) {
+            return RESOURCE_2;
+        }
+        return null;
+    }
+
+    private String processRequest(ResourceState resourceState, ResourceRequest request) throws InterruptedException {
+        synchronized (resourceState) {
+            resourceState.queue.add(request);
+            log(request.branchName + " queued for Resource" + request.resourceType
+                    + " (Item: " + request.itemName + " | Code: " + request.itemCode
+                    + " | Queue position: " + resourceState.queue.size() + ")");
+
+            while (resourceState.busy || resourceState.queue.peek() != request) {
+                resourceState.wait();
+            }
+
+            resourceState.busy = true;
+            log("Access granted to " + request.branchName + " for Resource" + request.resourceType);
+        }
+
+        try {
+            return forwardToResource(resourceState, request);
+        } catch (Exception e) {
+            String message = "Failed to process " + request.branchName + " request for Resource"
+                    + request.resourceType + ": " + e.getMessage();
+            log(message);
+            return message;
+        } finally {
+            synchronized (resourceState) {
+                resourceState.queue.poll();
+                resourceState.busy = false;
+                log(request.branchName + " released Resource" + request.resourceType);
+                resourceState.notifyAll();
+            }
         }
     }
 
-    public static void releaseResource(String branchName, int resourceType) {
-        if (resourceType == 1) {
-            lockResource1.lock();
-            try {
-                resource1Available = true;
-                System.out.println(branchName + " has released Resource1.");
-                new Coordinator(null, null).processRequestsForResource1();
-            } finally {
-                lockResource1.unlock();
-            }
-        } else if (resourceType == 2) {
-            lockResource2.lock();
-            try {
-                resource2Available = true;
-                System.out.println(branchName + " has released Resource2.");
-                new Coordinator(null, null).processRequestsForResource2();
-            } finally {
-                lockResource2.unlock();
-            }
+    private String forwardToResource(ResourceState resourceState, ResourceRequest request)
+            throws IOException, ClassNotFoundException {
+        try (Socket resourceSocket = new Socket("localhost", resourceState.port)) {
+            ObjectOutputStream out = new ObjectOutputStream(resourceSocket.getOutputStream());
+            out.flush();
+            ObjectInputStream in = new ObjectInputStream(resourceSocket.getInputStream());
+
+            out.writeObject(request.branchName);
+            out.writeObject(request.itemName);
+            out.writeObject(request.itemCode);
+            out.flush();
+
+            String response = (String) in.readObject();
+            log("Resource" + resourceState.resourceType + " response for " + request.branchName + ": " + response);
+            return response;
         }
     }
 
@@ -137,16 +145,24 @@ public class Coordinator implements Runnable {
     }
 
     public static void main(String[] args) throws IOException {
+        boolean headless = false;
+        for (String arg : args) {
+            if ("--headless".equalsIgnoreCase(arg)) {
+                headless = true;
+                break;
+            }
+        }
 
-        CoordinatorGUI gui = new CoordinatorGUI();
+        CoordinatorGUI gui = headless ? null : new CoordinatorGUI();
 
-        ServerSocket sSocket = new ServerSocket(6000);
-        System.out.println("Coordinator Listening on port 6000...");
+        try (ServerSocket serverSocket = new ServerSocket(COORDINATOR_PORT)) {
+            System.out.println("Coordinator listening on port " + COORDINATOR_PORT + "...");
 
-        while (true) {
-            Socket S = sSocket.accept();
-            Thread clientThread = new Thread(new Coordinator(S, gui));
-            clientThread.start();
+            while (true) {
+                Socket socket = serverSocket.accept();
+                Thread clientThread = new Thread(new Coordinator(socket, gui));
+                clientThread.start();
+            }
         }
     }
 }

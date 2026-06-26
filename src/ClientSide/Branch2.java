@@ -4,6 +4,7 @@ import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import javax.swing.*;
+import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.net.Socket;
 
@@ -50,23 +51,29 @@ public class Branch2 extends JFrame {
     }
 
     private void sendRequest() {
-        try {
+        try (Socket socket = new Socket("localhost", 6000)) {
             int resourceType = Integer.parseInt(resourceField.getText());
             String itemName = itemNameField.getText();
             String itemCode = itemCodeField.getText();
 
-            int port = (resourceType == 1) ? 1000 : 2000;
-            Socket socket = new Socket("localhost", port);
+            if (resourceType != 1 && resourceType != 2) {
+                JOptionPane.showMessageDialog(this, "Resource type must be 1 or 2.");
+                return;
+            }
 
             ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream());
+            out.flush();
+            ObjectInputStream in = new ObjectInputStream(socket.getInputStream());
+
             out.writeObject("Branch2");
+            out.writeInt(resourceType);
             out.writeObject(itemName);
             out.writeObject(itemCode);
+            out.flush();
 
-            out.close();
-            socket.close();
+            String response = (String) in.readObject();
 
-            JOptionPane.showMessageDialog(this, "Order sent successfully!");
+            JOptionPane.showMessageDialog(this, response);
 
         } catch (Exception ex) {
             ex.printStackTrace();

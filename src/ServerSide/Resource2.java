@@ -1,8 +1,10 @@
 package ServerSide;
 
-import Intermediate.Coordinator;
-import java.net.*;
-import java.io.*;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.ArrayList;
 
 public class Resource2 implements Runnable {
@@ -24,8 +26,11 @@ public class Resource2 implements Runnable {
 
     @Override
     public void run() {
-        try {
-            ObjectInputStream in = new ObjectInputStream(cSocket.getInputStream());
+        try (Socket socket = cSocket) {
+            ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream());
+            out.flush();
+            ObjectInputStream in = new ObjectInputStream(socket.getInputStream());
+
             String branchName = (String) in.readObject();
             String itemName = (String) in.readObject();
             String itemCode = (String) in.readObject();
@@ -33,16 +38,19 @@ public class Resource2 implements Runnable {
             System.out.println(branchName + " is modifying Resource2 (Item: " + itemName + " | Code: " + itemCode + ")");
 
             boolean found = false;
+            String response = "";
             for (String[] item : pants) {
                 if (item[1].equalsIgnoreCase(itemName) && item[0].equals(itemCode)) {
                     int quantity = Integer.parseInt(item[4]);
                     if (quantity > 0) {
                         quantity--;
                         item[4] = String.valueOf(quantity);
-                        System.out.println("Updated " + item[1] + " quantity to " + quantity);
+                        response = "Updated " + item[1] + " quantity to " + quantity;
+                        System.out.println(response);
                         found = true;
                     } else {
-                        System.out.println(item[1] + " is out of stock!");
+                        response = item[1] + " is out of stock!";
+                        System.out.println(response);
                         found = true;
                     }
                     break;
@@ -50,14 +58,13 @@ public class Resource2 implements Runnable {
             }
 
             if (!found) {
-                System.out.println(itemName + " with code " + itemCode + " not found in Resource2.");
+                response = itemName + " with code " + itemCode + " not found in Resource2.";
+                System.out.println(response);
             }
 
             Thread.sleep(2000);
-            Coordinator.releaseResource(branchName, 2);
-
-            in.close();
-            cSocket.close();
+            out.writeObject(response);
+            out.flush();
         } catch (Exception e) {
             System.out.println(e);
         }

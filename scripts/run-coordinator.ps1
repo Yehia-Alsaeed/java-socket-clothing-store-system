@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$Headless
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,7 +13,12 @@ try {
         & .\scripts\compile.ps1
     }
 
-    & java -cp out Intermediate.Coordinator
+    if ($Headless) {
+        & java -cp out Intermediate.Coordinator --headless
+    }
+    else {
+        & java -cp out Intermediate.Coordinator
+    }
 }
 finally {
     Pop-Location

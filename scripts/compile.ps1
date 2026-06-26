@@ -1,0 +1,21 @@
+$ErrorActionPreference = "Stop"
+
+$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Push-Location $projectRoot
+
+try {
+    New-Item -ItemType Directory -Force out | Out-Null
+    $root = (Get-Location).Path + [IO.Path]::DirectorySeparatorChar
+    Get-ChildItem src -Recurse -Filter *.java |
+        Where-Object { $_.FullName -notmatch '\\ClientSide\\BranchGUI\.java$' } |
+        ForEach-Object { $_.FullName.Substring($root.Length) } |
+        Set-Content -Encoding ASCII sources.txt
+
+    & javac -encoding UTF-8 -d out '@sources.txt'
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+finally {
+    Pop-Location
+}
